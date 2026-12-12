@@ -41,6 +41,11 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
     const updated = await updateJobMeta(id, {
       stage: "analyzed",
+      segmentAudio: undefined,
+      timeline: undefined,
+      renderedFile: undefined,
+      renderedAt: undefined,
+      error: undefined,
       analysis,
       durationSeconds
     });

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { writeFile } from "fs/promises";
+import { rm, writeFile } from "fs/promises";
 import path from "path";
 import { v4 as uuid } from "uuid";
 import { ensureJobDir, writeJobMeta } from "@/lib/jobStore";
@@ -10,21 +10,28 @@ export const runtime = "nodejs";
 export const maxDuration = 300;
 
 export async function POST(req: NextRequest) {
+  let dir: string | undefined;
   try {
-    const formData = await req.formData();
-    const file = formData.get("recording");
-    if (!file || !(file instanceof File)) {
-      return NextResponse.json({ error: "Kein 'recording'-Feld im Upload." }, { status: 400 });
+    let type = req.headers.get("content-type") ?? "";
+    let stream = req.body;
+    // Keep existing multipart clients working. The recorder streams the blob directly.
+    if (type.startsWith("multipart/form-data")) {
+      const file = (await req.formData()).get("recording");
+      if (!(file instanceof File) || !file.size) {
+        return NextResponse.json({ error: "Aufnahme fehlt." }, { status: 400 });
+      }
+      type = file.type;
+      stream = file.stream();
+    }
+    if (!stream || !/^video\/(webm|mp4)(;|$)/i.test(type)) {
+      return NextResponse.json({ error: "Bitte eine MP4- oder WebM-Datei auswählen." }, { status: 415 });
     }
 
     const id = uuid();
-    const dir = await ensureJobDir(id);
-    const ext = file.type.includes("mp4") ? "mp4" : "webm";
-    const sourceFile = `source.${ext}`;
+    dir = await ensureJobDir(id);
+    const sourceFile = type.toLowerCase().includes("mp4") ? "source.mp4" : "source.webm";
     const sourcePath = path.join(dir, sourceFile);
-
-    const arrayBuffer = await file.arrayBuffer();
-    await writeFile(sourcePath, Buffer.from(arrayBuffer));
+    await writeFile(sourcePath, stream as unknown as AsyncIterable<Uint8Array>);
 
     const recordingFile = "recording.mp4";
     const recordingPath = path.join(dir, recordingFile);
@@ -47,6 +54,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ job: meta });
   } catch (err) {
+    if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});
     return NextResponse.json({ error: (err as Error).message }, { status: 500 });
   }
 }

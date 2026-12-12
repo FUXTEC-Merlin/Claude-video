@@ -35,3 +35,12 @@ describe("extractFrames", () => {
     expect(size).toEqual({ width: 1920, height: 1080 });
   });
 });
+
+it("samples from time zero even for sub-second recordings", async () => {
+  const video = path.join(dir, "short.mp4");
+  execFileSync(ffmpegPath as string, [
+    "-loglevel", "error", "-f", "lavfi", "-i", "color=s=64x64:r=30:d=0.2", video
+  ]);
+  const result = await extractFrames(video, path.join(dir, "short"));
+  expect(result.files).toEqual(["frame-0001.jpg"]);
+});

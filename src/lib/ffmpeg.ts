@@ -43,14 +43,18 @@ export async function extractFrames(
 ): Promise<FramesResult> {
   await mkdir(outDir, { recursive: true });
   const durationSeconds = await getDurationSeconds(videoPath);
-  const safeDuration = durationSeconds > 0 ? durationSeconds : 60;
-  const intervalSeconds = Math.max(1, safeDuration / maxFrames);
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    throw new Error("Die Videolänge konnte nicht ermittelt werden.");
+  }
+  const intervalSeconds = Math.max(1, durationSeconds / maxFrames);
 
   await new Promise<void>((resolve, reject) => {
     ffmpeg(videoPath)
       .outputOptions([
         // Claude rejects images over 2000 px per side when a request has more than 20 images.
-        `-vf fps=1/${intervalSeconds},scale=w='min(${MAX_FRAME_EDGE},iw)':h='min(${MAX_FRAME_EDGE},ih)':force_original_aspect_ratio=decrease`,
+        `-vf select='gte(t,selected_n*${intervalSeconds})',scale=w='min(${MAX_FRAME_EDGE},iw)':h='min(${MAX_FRAME_EDGE},ih)':force_original_aspect_ratio=decrease`,
+        "-fps_mode vfr",
+        `-frames:v ${maxFrames}`,
         "-q:v 3"
       ])
       .output(path.join(outDir, "frame-%04d.jpg"))
@@ -60,10 +64,11 @@ export async function extractFrames(
   });
 
   const files = (await readdir(outDir))
-    .filter((f) => f.endsWith(".jpg"))
-    .sort();
+    .filter((f) => /^frame-\d+\.jpg$/.test(f))
+    .sort()
+    .slice(0, maxFrames);
 
-  return { dir: outDir, files, intervalSeconds, durationSeconds: safeDuration };
+  return { dir: outDir, files, intervalSeconds, durationSeconds };
 }
 
 export async function frameToBase64(filePath: string): Promise<string> {
@@ -83,10 +88,10 @@ export function normalizeRecording(inputPath: string, outPath: string): Promise<
     ffmpeg(inputPath)
       .outputOptions([
         "-map 0:v:0",
-        "-map 0:a:0?",
+        // The raw upload retains system audio. Only the picture sets the edit duration.
+        "-an",
         "-vf fps=30,scale=trunc(iw/2)*2:trunc(ih/2)*2",
         ...VIDEO_ENCODE_OPTIONS,
-        "-c:a aac",
         "-movflags +faststart"
       ])
       .output(outPath)
@@ -102,60 +107,20 @@ export interface RenderClip {
 }
 
 const OUTPUT_FPS = 30;
-const FRAME_FORMAT = `format=yuv420p,setsar=1`;
-
-/** Saves the frame shown just before `atSeconds` as a PNG (used as freeze frame). */
-export function extractStill(videoPath: string, atSeconds: number, outPath: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    ffmpeg(videoPath)
-      .inputOptions([`-ss ${Math.max(0, atSeconds - 0.05).toFixed(3)}`])
-      .outputOptions(["-frames:v 1", "-update 1"])
-      .output(outPath)
-      .on("end", () => resolve())
-      .on("error", (err) => reject(err))
-      .run();
-  });
-}
 
 /**
- * Builds the video filter: cuts the source at every freeze point and inserts the
- * corresponding still image (inputs firstStillInput.. in freeze order) for the
- * freeze duration. Returns null when the video can be used unchanged.
- *
- * Stills are separate looped inputs because tpad does not pad after trim in the
- * bundled ffmpeg build.
+ * Normalized recordings have 30 fps. Shift timestamps from each cut onwards
+ * and let fps repeat the preceding frame in each gap. One extra frame carries
+ * the shifted timestamp even for a freeze at EOF; -t cuts off that sentinel.
  */
-export function buildVideoFilter(timeline: Timeline, firstStillInput: number): string | null {
-  if (timeline.freezes.length === 0) return null;
-
-  const cuts: Array<{ from: number; to: number }> = [];
-  let from = 0;
-  for (const freeze of timeline.freezes) {
-    cuts.push({ from, to: freeze.at });
-    from = freeze.at;
-  }
-  cuts.push({ from, to: timeline.sourceDuration });
-
-  const filters = [`[0:v]split=${cuts.length}${cuts.map((_, i) => `[p${i}]`).join("")}`];
-  const sequence: string[] = [];
-  cuts.forEach((cut, i) => {
-    if (cut.to - cut.from > 0.01) {
-      filters.push(
-        `[p${i}]trim=start=${cut.from.toFixed(3)}:end=${cut.to.toFixed(3)},setpts=PTS-STARTPTS,${FRAME_FORMAT}[c${i}]`
-      );
-      sequence.push(`[c${i}]`);
-    } else {
-      filters.push(`[p${i}]nullsink`);
-    }
-    if (i < timeline.freezes.length) {
-      filters.push(`[${firstStillInput + i}:v]${FRAME_FORMAT},setpts=PTS-STARTPTS[f${i}]`);
-      sequence.push(`[f${i}]`);
-    }
+export function buildVideoFilter(timeline: Timeline): string | null {
+  if (!timeline.freezes.length) return null;
+  const frameCount = Math.round(timeline.sourceDuration * OUTPUT_FPS);
+  const shifts = timeline.freezes.map(({ at, duration }) => {
+    const cut = Math.min(frameCount, Math.max(1, Math.ceil(at * OUTPUT_FPS - 1e-6)));
+    return `gte(N,${cut})*${duration.toFixed(6)}`;
   });
-  filters.push(
-    `${sequence.join("")}concat=n=${sequence.length}:v=1:a=0,fps=${OUTPUT_FPS}[vout]`
-  );
-  return filters.join(";");
+  return `[0:v]tpad=stop=1:stop_mode=clone,setpts='PTS-STARTPTS+(${shifts.join("+")})/TB',fps=${OUTPUT_FPS}[vout]`;
 }
 
 export function buildAudioFilter(clips: RenderClip[], firstAudioInput: number): string | null {
@@ -173,8 +138,7 @@ export function buildAudioFilter(clips: RenderClip[], firstAudioInput: number): 
 /**
  * Renders the final video: the original audio is dropped, the video is frozen
  * where the timeline needs extra time, and each voiceover clip is placed (and
- * sped up if needed) at its output position. Freeze frames are written next to
- * outPath.
+ * sped up if needed) at its output position.
  */
 export async function renderFinalVideo(
   videoPath: string,
@@ -182,36 +146,19 @@ export async function renderFinalVideo(
   timeline: Timeline,
   outPath: string
 ): Promise<void> {
-  const stills = await Promise.all(
-    timeline.freezes.map(async (freeze, i) => {
-      const stillPath = path.join(path.dirname(outPath), `freeze-${i + 1}.png`);
-      await extractStill(videoPath, freeze.at, stillPath);
-      return stillPath;
-    })
-  );
-
   await new Promise<void>((resolve, reject) => {
     const command = ffmpeg(videoPath);
-    stills.forEach((stillPath, i) => {
-      command
-        .input(stillPath)
-        .inputOptions([
-          "-loop 1",
-          `-framerate ${OUTPUT_FPS}`,
-          `-t ${timeline.freezes[i].duration.toFixed(3)}`
-        ]);
-    });
     clips.forEach((clip) => command.input(clip.filePath));
 
-    const videoFilter = buildVideoFilter(timeline, 1);
-    const audioFilter = buildAudioFilter(clips, 1 + stills.length);
+    const videoFilter = buildVideoFilter(timeline);
+    const audioFilter = buildAudioFilter(clips, 1);
     const graph = [videoFilter, audioFilter].filter(Boolean).join(";");
     if (graph) command.complexFilter(graph);
 
     command.outputOptions([
       videoFilter ? "-map [vout]" : "-map 0:v:0",
       ...(audioFilter ? ["-map [aout]", "-c:a aac"] : ["-an"]),
-      ...VIDEO_ENCODE_OPTIONS,
+      ...(videoFilter ? VIDEO_ENCODE_OPTIONS : ["-c:v copy"]),
       "-movflags +faststart",
       `-t ${timeline.outputDuration.toFixed(3)}`
     ]);

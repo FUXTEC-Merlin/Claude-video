@@ -6,7 +6,7 @@ interface RecorderProps {
   onRecorded: (blob: Blob) => void;
 }
 
-type RecorderState = "idle" | "recording" | "reviewing";
+type RecorderState = "idle" | "requesting" | "recording" | "reviewing";
 
 function pickMimeType(): string {
   const candidates = [
@@ -41,12 +41,33 @@ export default function Recorder({ onRecorded }: RecorderProps) {
     return () => {
       streamRef.current?.getTracks().forEach((t) => t.stop());
       if (timerRef.current) clearInterval(timerRef.current);
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (state === "recording" && videoRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+    }
+  }, [state]);
+
+  useEffect(() => {
+    if (previewUrl) return () => URL.revokeObjectURL(previewUrl);
+  }, [previewUrl]);
+
+  function review(blob: Blob) {
+    if (!blob.size || !/^video\/(mp4|webm)(;|$)/i.test(blob.type)) {
+      setError("Bitte eine nicht leere MP4- oder WebM-Datei auswählen.");
+      setState("idle");
+      return;
+    }
+    setError(null);
+    blobRef.current = blob;
+    setPreviewUrl(URL.createObjectURL(blob));
+    setState("reviewing");
+  }
+
   async function startRecording() {
+    setState("requesting");
     setError(null);
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
@@ -54,9 +75,6 @@ export default function Recorder({ onRecorded }: RecorderProps) {
         audio: captureSystemAudio
       });
       streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-      }
 
       const mimeType = pickMimeType();
       const recorder = new MediaRecorder(stream, { mimeType });
@@ -68,10 +86,9 @@ export default function Recorder({ onRecorded }: RecorderProps) {
 
       recorder.onstop = () => {
         const blob = new Blob(chunksRef.current, { type: mimeType });
-        blobRef.current = blob;
-        const url = URL.createObjectURL(blob);
-        setPreviewUrl(url);
-        setState("reviewing");
+        if (timerRef.current) clearInterval(timerRef.current);
+        chunksRef.current = [];
+        review(blob);
         stream.getTracks().forEach((t) => t.stop());
       };
 
@@ -89,6 +106,8 @@ export default function Recorder({ onRecorded }: RecorderProps) {
       setSeconds(0);
       timerRef.current = setInterval(() => setSeconds((s) => s + 1), 1000);
     } catch (err) {
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      setState("idle");
       setError(
         (err as Error).message ||
           "Bildschirmfreigabe wurde nicht erteilt oder wird vom Browser nicht unterstützt."
@@ -102,7 +121,6 @@ export default function Recorder({ onRecorded }: RecorderProps) {
   }
 
   function retake() {
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(null);
     blobRef.current = null;
     setState("idle");
@@ -110,6 +128,7 @@ export default function Recorder({ onRecorded }: RecorderProps) {
   }
 
   function confirm() {
+    reviewRef.current?.pause();
     if (blobRef.current) onRecorded(blobRef.current);
   }
 
@@ -121,9 +140,9 @@ export default function Recorder({ onRecorded }: RecorderProps) {
   return (
     <div className="card p-6 flex flex-col gap-4">
       <div>
-        <h2 className="text-lg font-semibold">1. Bildschirm aufnehmen</h2>
+        <h2 className="text-lg font-semibold">1. Aufnahme auswählen</h2>
         <p className="text-sm text-white/60 mt-1">
-          Nimm dein Tool oder deine App stumm auf — ohne Mikrofon. Die Stimme kommt später von der KI.
+          Im fertigen Video ersetzt die KI-Stimme den Originalton.
         </p>
       </div>
 
@@ -136,14 +155,31 @@ export default function Recorder({ onRecorded }: RecorderProps) {
               onChange={(e) => setCaptureSystemAudio(e.target.checked)}
               className="h-4 w-4"
             />
-            System-/Tab-Ton mit aufnehmen (optional, z.B. Sound-Effekte im Tool)
+            System-/Tab-Ton für die Rohaufnahme speichern
           </label>
-          <button className="btn btn-primary w-fit" onClick={startRecording}>
-            Bildschirmfreigabe starten
-          </button>
+          <div className="flex flex-wrap gap-3">
+            <button className="btn btn-primary" onClick={startRecording}>
+              Bildschirm aufnehmen
+            </button>
+            <label className="btn btn-secondary cursor-pointer focus-within:ring-2">
+              MP4 oder WebM öffnen
+              <input
+                type="file"
+                accept="video/mp4,video/webm"
+                className="sr-only"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) review(file);
+                  e.target.value = "";
+                }}
+              />
+            </label>
+          </div>
           {error && <p className="text-sm text-red-400">{error}</p>}
         </div>
       )}
+
+      {state === "requesting" && <p role="status">Bitte wähle ein Fenster oder einen Tab aus.</p>}
 
       {state === "recording" && (
         <div className="flex flex-col gap-4">
@@ -163,10 +199,14 @@ export default function Recorder({ onRecorded }: RecorderProps) {
       {state === "reviewing" && previewUrl && (
         <div className="flex flex-col gap-4">
           <video ref={reviewRef} src={previewUrl} controls className="w-full rounded-xl border border-border bg-black" />
-          <div className="flex gap-3">
+          <div className="flex flex-wrap gap-3">
             <button className="btn btn-secondary" onClick={retake}>
-              Erneut aufnehmen
+              Andere Aufnahme
             </button>
+            <a className="btn btn-secondary" href={previewUrl}
+              download={blobRef.current?.type.includes("mp4") ? "aufnahme.mp4" : "aufnahme.webm"}>
+              Original sichern
+            </a>
             <button className="btn btn-primary" onClick={confirm}>
               Weiter zur KI-Analyse
             </button>

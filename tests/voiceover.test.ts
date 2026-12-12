@@ -80,3 +80,10 @@ describe("voiceover route", () => {
     expect(otherVoice.generated).toBe(1);
   });
 });
+
+it("rejects blank scripts and duplicate ids before spending credits", async () => {
+  synthesizeSpeech.mockClear();
+  expect(await voice([{ id: "empty", text: " " }])).toHaveProperty("error");
+  expect(await voice([{ id: "a", text: "Hallo" }, { id: "a", text: "Welt" }])).toHaveProperty("error");
+  expect(synthesizeSpeech).not.toHaveBeenCalled();
+});

@@ -7,7 +7,7 @@ import VoiceSelector from "@/components/VoiceSelector";
 import { mapSourceTime } from "@/lib/timeline";
 import type { AnalyzeRequestBody, JobMeta, ScriptSegment } from "@/lib/types";
 
-type Step = "record" | "uploading" | "analyze" | "script" | "voicing" | "rendering" | "done";
+type Step = "record" | "uploading" | "analyzing" | "analyze" | "script" | "voicing" | "rendering" | "done";
 
 export default function Home() {
   const [step, setStep] = useState<Step>("record");
@@ -40,9 +40,7 @@ export default function Home() {
     setError(null);
     setStep("uploading");
     try {
-      const formData = new FormData();
-      formData.append("recording", blob, "recording.webm");
-      const res = await fetch("/api/jobs", { method: "POST", body: formData });
+      const res = await fetch("/api/jobs", { method: "POST", body: blob });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       setJob(data.job);
@@ -56,7 +54,7 @@ export default function Home() {
   async function runAnalysis() {
     if (!job) return;
     setError(null);
-    setStep("uploading");
+    setStep("analyzing");
     try {
       const res = await fetch(`/api/jobs/${job.id}/analyze`, {
         method: "POST",
@@ -121,8 +119,8 @@ export default function Home() {
       <header className="flex flex-col gap-2">
         <h1 className="text-2xl font-bold">Claude Video</h1>
         <p className="text-white/60">
-          Screen-Recording aufnehmen → KI versteht das Video und schreibt ein Skript → ElevenLabs
-          vertont es. Ideal für YouTube-Tool-Vorstellungen und Tutorials.
+          Nimm deinen Bildschirm auf oder importiere ein Video. Claude schreibt das Skript für dein
+          Tutorial. Du prüfst das Timing und wählst die Stimme für die Vertonung.
         </p>
       </header>
 
@@ -130,9 +128,15 @@ export default function Home() {
         <div className="card border-red-500/40 bg-red-500/5 p-4 text-sm text-red-300">{error}</div>
       )}
 
-      {step === "record" && <Recorder onRecorded={handleRecorded} />}
+      {(step === "record" || step === "uploading") && (
+        <div hidden={step === "uploading"}>
+          <Recorder onRecorded={handleRecorded} />
+        </div>
+      )}
 
-      {step === "uploading" && <StatusCard text="Video wird hochgeladen und Frames extrahiert…" />}
+      {step === "uploading" && <StatusCard text="Aufnahme wird hochgeladen und für den Schnitt vorbereitet…" />}
+
+      {step === "analyzing" && <StatusCard text="Claude analysiert die Bildschirmbilder und schreibt dein Skript…" />}
 
       {step === "analyze" && job && (
         <div className="card p-6 flex flex-col gap-4">
@@ -208,6 +212,7 @@ export default function Home() {
               lang, wird er leicht beschleunigt und notfalls das Video kurz angehalten.
             </p>
             <ScriptEditor
+              videoUrl={`/api/jobs/${job.id}/download?preview=recording`}
               segments={segments}
               durationSeconds={job.durationSeconds ?? job.analysis.durationSeconds}
               voicedDurations={voicedDurations}
@@ -220,7 +225,7 @@ export default function Home() {
             <VoiceSelector value={voiceId} onChange={setVoiceId} />
             <button
               className="btn btn-primary w-fit"
-              disabled={!voiceId || segments.length === 0}
+              disabled={!voiceId || !segments.some((s) => s.text.trim())}
               onClick={generateVoiceover}
             >
               {voicedDurations.size === 0
@@ -249,12 +254,12 @@ export default function Home() {
           <h2 className="text-lg font-semibold">Fertig 🎬</h2>
           <video
             key={job.renderedAt}
-            src={`/api/jobs/${job.id}/download?v=${encodeURIComponent(job.renderedAt ?? "")}`}
+            src={`/api/jobs/${job.id}/download?preview=final&v=${encodeURIComponent(job.renderedAt ?? "")}`}
             controls
             className="w-full rounded-xl border border-border bg-black"
           />
           {job.timeline && <TimelineSummary job={job} />}
-          <div className="flex gap-3">
+          <div className="flex flex-wrap gap-3">
             <a className="btn btn-primary" href={`/api/jobs/${job.id}/download`} download>
               Video herunterladen
             </a>
@@ -273,7 +278,7 @@ export default function Home() {
 
 function StatusCard({ text }: { text: string }) {
   return (
-    <div className="card p-8 flex items-center gap-3 justify-center">
+    <div role="status" className="card p-8 flex items-center gap-3 justify-center">
       <span className="h-4 w-4 rounded-full border-2 border-accent border-t-transparent animate-spin" />
       <p className="text-white/70">{text}</p>
     </div>

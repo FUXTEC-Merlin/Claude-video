@@ -7,8 +7,9 @@ sprechen zu müssen.
 
 ## Ablauf
 
-1. **Aufnehmen** — Im Browser wird per `getDisplayMedia` der Bildschirm aufgenommen (kein
-   Mikrofon, du musst nichts sagen).
+1. **Aufnehmen oder importieren** — Nimm den Bildschirm ohne Mikrofon auf oder öffne eine
+   vorhandene MP4- oder WebM-Datei. In der Vorschau kannst du das Original sichern. Schlägt
+   der Upload fehl, bleibt die Aufnahme im offenen Tab für einen erneuten Versuch erhalten.
 2. **Analysieren** — Aus der Aufnahme werden gleichmäßig verteilte Screenshots extrahiert und an
    Claude (Vision) geschickt. Claude erkennt, welches Tool gezeigt wird und was passiert, und
    schreibt daraus ein zeitlich synchronisiertes Voiceover-Skript (in Segmenten mit
@@ -68,8 +69,17 @@ Segmente neu vertont, deren Text (oder Stimme) sich geändert hat — die Sprach
 anhand von Text und Stimmeinstellungen zwischengespeichert. Reine Zeitänderungen kosten also
 kein ElevenLabs-Guthaben.
 
-Beim Upload wird die Browser-Aufnahme (WebM) einmal in ein MP4 mit konstanter Bildrate
-umgewandelt, damit Länge, Frame-Extraktion und Schnitte zuverlässig sind.
+### Am Bild schneiden
+
+Mit **Zum Bild** springst du in der Vorschau zum Start eines Segments. Pausiere an der
+gewünschten Stelle und klicke **Videozeit übernehmen**, um die Startzeit auf eine Zehntelsekunde
+genau zu setzen. **+ Segment** fügt an der aktuellen Videoposition einen neuen Text ein.
+Die Vorschau zeigt die ursprüngliche Bildfolge. Standbilder für längere Sätze kommen beim Export hinzu.
+
+Beim Upload entsteht eine stumme MP4-Arbeitskopie mit 30 Bildern pro Sekunde. Der Originalton
+bleibt in der Rohdatei. Ohne Standbilder übernimmt der Export die Videospur der Arbeitskopie
+ohne erneute Kodierung. Für Standbilder verschiebt FFmpeg die Bildzeiten in einem Durchgang.
+Vorschau und Download unterstützen HTTP-Bereichsanfragen für das Springen in größeren Videos.
 
 ## Tests
 
@@ -92,7 +102,7 @@ src/
       jobs/[id]/analyze/route.ts  POST: Frames extrahieren + Claude-Analyse
       jobs/[id]/voiceover/route.ts POST: ElevenLabs TTS pro Segment
       jobs/[id]/render/route.ts   POST: ffmpeg-Mux (Video + Voiceover)
-      jobs/[id]/download/route.ts GET: fertiges MP4 ausliefern
+      jobs/[id]/download/route.ts GET: MP4 streamen (Vorschau oder Download)
       voices/route.ts             GET: verfügbare ElevenLabs-Stimmen
   components/
     Recorder.tsx        Screen-Recording (MediaRecorder, kein Mikrofon)

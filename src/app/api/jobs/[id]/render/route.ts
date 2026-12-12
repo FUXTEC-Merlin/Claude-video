@@ -12,7 +12,8 @@ export async function POST(_req: NextRequest, { params }: { params: { id: string
   try {
     const meta = await readJobMeta(id);
     const segmentAudio = meta.segmentAudio;
-    if (!meta.analysis || !segmentAudio) {
+    if (!meta.analysis?.segments.length || !segmentAudio ||
+        meta.analysis.segments.some(seg => !Object.hasOwn(segmentAudio, seg.id))) {
       return NextResponse.json(
         { error: "Voiceover wurde noch nicht generiert. Bitte zuerst /voiceover ausführen." },
         { status: 400 }
@@ -47,6 +48,7 @@ export async function POST(_req: NextRequest, { params }: { params: { id: string
 
     const updated = await updateJobMeta(id, {
       stage: "rendered",
+      error: undefined,
       renderedFile: outFile,
       renderedAt: new Date().toISOString(),
       timeline

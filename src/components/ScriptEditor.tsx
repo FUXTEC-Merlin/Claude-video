@@ -1,10 +1,11 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useRef, useState } from "react";
 import { buildTimeline, estimateSpeechSeconds, type AudioPlacement } from "@/lib/timeline";
 import type { ScriptSegment } from "@/lib/types";
 
 interface ScriptEditorProps {
+  videoUrl: string;
   segments: ScriptSegment[];
   durationSeconds: number;
   /** Real clip lengths of segments whose current text is already voiced. */
@@ -41,11 +42,28 @@ function formatTime(sec: number): string {
 }
 
 export default function ScriptEditor({
+  videoUrl,
   segments,
   durationSeconds,
   voicedDurations,
   onChange
 }: ScriptEditorProps) {
+  const video = useRef<HTMLVideoElement>(null);
+  const [position, setPosition] = useState(0);
+  const [ready, setReady] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
+
+  function currentStart() {
+    const time = video.current?.currentTime ?? 0;
+    return Math.min(Math.round(time * 10) / 10, durationSeconds);
+  }
+
+  function seek(start: number) {
+    if (!video.current) return;
+    video.current.pause();
+    video.current.currentTime = start;
+  }
+
   const totalWords = useMemo(
     () => segments.reduce((sum, s) => sum + s.text.split(/\s+/).filter(Boolean).length, 0),
     [segments]
@@ -84,20 +102,35 @@ export default function ScriptEditor({
   }
 
   function addSegment() {
-    const last = segments[segments.length - 1];
-    const start = last ? last.end : 0;
+    const start = currentStart();
     const newSegment: ScriptSegment = {
       id: `seg-${Date.now()}`,
       start,
-      end: start + 3,
+      end: Math.min(start + 3, durationSeconds),
       text: ""
     };
-    onChange([...segments, newSegment]);
+    onChange([...segments, newSegment].sort((a, b) => a.start - b.start));
   }
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex items-center justify-between">
+      <video
+        ref={video}
+        src={videoUrl}
+        controls
+        playsInline
+        muted
+        preload="metadata"
+        aria-label="Originalaufnahme"
+        className="w-full max-h-[38vh] rounded-xl bg-black"
+        onLoadedMetadata={() => setReady(true)}
+        onTimeUpdate={() => setPosition(currentStart())}
+        onError={() => setPreviewFailed(true)}
+      />
+      {previewFailed && (
+        <p className="text-sm text-amber-300">Vorschau nicht verfügbar. Du kannst die Startzeiten manuell eingeben.</p>
+      )}
+      <div className="flex flex-wrap gap-2 items-center justify-between">
         <p className="text-sm text-white/60">
           {segments.length} Segmente · ca. {totalWords} Wörter
           {estimate.extraSeconds > 0.05 && (
@@ -108,22 +141,39 @@ export default function ScriptEditor({
           )}
         </p>
         <button className="btn btn-secondary text-xs" onClick={addSegment}>
-          + Segment
+          + Segment bei {position.toFixed(1)} s
         </button>
       </div>
       <div className="flex flex-col gap-2 max-h-[420px] overflow-y-auto pr-1">
         {segments.map((segment) => (
           <div key={segment.id} className="card p-3 flex flex-col gap-2">
-            <div className="flex items-center gap-2 text-xs text-white/50">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-white/60">
               <span>Start</span>
               <input
                 type="number"
                 step="0.1"
+                min={0}
+                max={durationSeconds}
+                aria-label="Start in Sekunden"
                 className="input !w-20 !py-1"
                 value={segment.start}
-                onChange={(e) => updateSegment(segment.id, { start: Number(e.target.value) })}
+                onChange={(e) => updateSegment(segment.id, { start: Math.max(0, Math.min(Number(e.target.value), durationSeconds)) })}
               />
-              <span className="ml-auto flex items-center gap-2">
+              <button
+                className="text-violet-300 hover:underline disabled:opacity-40"
+                disabled={!ready}
+                onClick={() => seek(segment.start)}
+              >
+                Zum Bild
+              </button>
+              <button
+                className="text-violet-300 hover:underline disabled:opacity-40"
+                disabled={!ready}
+                onClick={() => updateSegment(segment.id, { start: currentStart() })}
+              >
+                Videozeit übernehmen
+              </button>
+              <span className="ml-auto flex flex-wrap items-center gap-2">
                 {voicedDurations?.has(segment.id) && (
                   <span
                     className="pill bg-white/5 text-white/50"
