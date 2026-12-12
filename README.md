@@ -127,3 +127,43 @@ Audio-Segmente und das fertige Video ab (per `.gitignore` ausgeschlossen).
 - Sehr lange Aufnahmen werden auf ~36 Screenshots verdichtet, damit die Analyse performant und
   kosteneffizient bleibt.
 - Es wird kein Mikrofon aufgenommen; optional kann Tab-/System-Ton mit aufgezeichnet werden.
+
+## Tutorial direkt aus Aufnahme und Text erstellen
+
+Für den Export ohne Browser, API-Schlüssel oder externe Dienste genügt nach `npm ci`
+eine Aufnahme mit einem Zeitplan. Speichere zum Beispiel diese `tutorial.json` neben
+der Aufnahme und den Sprachdateien:
+
+```json
+{
+  "recording": "demo.webm",
+  "segments": [
+    { "start": 0.4, "text": "Öffne den Umsatzbericht.", "audio": "intro.wav" },
+    { "start": 4.8, "text": "Wechsle zu den letzten dreißig Tagen.", "audio": "filter.wav" }
+  ]
+}
+```
+
+```bash
+npm run tutorial -- tutorial.json bericht.mp4
+```
+
+Die Startzeiten beziehen sich in Sekunden auf das Original und müssen aufsteigend sein.
+Alle Eingabepfade sind relativ zur JSON-Datei. Der Export erzeugt eine MP4 mit Sprachspur
+und eine separate SRT-Untertiteldatei. Vorhandene Ausgaben werden nicht überschrieben.
+Die Sprechdauer bestimmt wie im Webeditor die Beschleunigung und nötige Standbilder.
+Für gut lesbare Untertitel kurze Sprechabschnitte verwenden.
+
+**Lokale Sprachsynthese.** Für Abschnitte ohne `audio` wird Piper aufgerufen. Installiere
+das optionale Paket in einer Python-Umgebung, lade eine Stimme mit zugehöriger
+`.onnx.json`-Datei und setze `PIPER_MODEL` auf die lokale ONNX-Datei. Beispiel für Linux:
+
+```bash
+python3 -m pip install 'piper-tts>=1.3,<2'
+python3 -m piper.download_voices de_DE-thorsten-high
+PIPER_MODEL="$PWD/de_DE-thorsten-high.onnx" npm run tutorial -- tutorial.json bericht.mp4
+```
+
+`PIPER_PYTHON` kann auf den Python-Interpreter der Umgebung zeigen (Standard `python3`).
+Beachte die Lizenz der jeweiligen Stimme. Die Aufnahme bleibt lokal. Die Kommandozeile
+erwartet ein fertiges Skript und bedient keine Websites selbstständig.
